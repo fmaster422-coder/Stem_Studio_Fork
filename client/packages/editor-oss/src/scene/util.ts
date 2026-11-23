@@ -49,14 +49,23 @@ export const loadScene = async ({
     // Deserialize the scene
     SceneLoadProfiler.begin('converterParse');
     const converter = new Converter();
-    const result = await converter.fromJson(data, {
-        server,
-        camera,
-        domWidth,
-        domHeight,
-        assetResolutionContext,
-        assetLoader,
-    });
+    const converterStartedAt = performance.now();
+    console.log("[Startup] Converter.fromJson START");
+    let result;
+    try {
+        result = await converter.fromJson(data, {
+            server,
+            camera,
+            domWidth,
+            domHeight,
+            assetResolutionContext,
+            assetLoader,
+        });
+        console.log(`[Startup] Converter.fromJson SUCCESS duration=${(performance.now() - converterStartedAt).toFixed(2)}ms`);
+    } catch (error) {
+        console.error(`[Startup] Converter.fromJson ERROR duration=${(performance.now() - converterStartedAt).toFixed(2)}ms`, error);
+        throw error;
+    }
     SceneLoadProfiler.end('converterParse');
 
     if (result.scene && assetResolutionContext) {

@@ -90,6 +90,30 @@ RectAreaLightNode.setLTC(RectAreaLightTexturesLib.init());
 
 const {t} = i18n;
 
+const measureStartup = <T>(label: string, operation: () => T): T => {
+    const startedAt = performance.now();
+    console.log(`[Startup] ${label} START`);
+    try {
+        const result = operation();
+        if (result && typeof (result as any).then === "function") {
+            void (result as PromiseLike<unknown>).then(
+                () => {
+                    console.log(`[Startup] ${label} SUCCESS duration=${(performance.now() - startedAt).toFixed(2)}ms`);
+                },
+                (error: unknown) => {
+                    console.error(`[Startup] ${label} ERROR duration=${(performance.now() - startedAt).toFixed(2)}ms`, error);
+                },
+            );
+            return result;
+        }
+        console.log(`[Startup] ${label} SUCCESS duration=${(performance.now() - startedAt).toFixed(2)}ms`);
+        return result;
+    } catch (error) {
+        console.error(`[Startup] ${label} ERROR duration=${(performance.now() - startedAt).toFixed(2)}ms`, error);
+        throw error;
+    }
+};
+
 export enum ApplicationMode {
     EDIT = "edit",
     PLAY = "play",
@@ -1643,6 +1667,9 @@ export class EngineRuntime extends AppRuntime implements RuntimeContext {
     }
 
     private initAnimationLoop(isFirst = true) {
+        const startedAt = performance.now();
+        console.log("[Startup] initAnimationLoop START");
+        try {
         if (isFirst) {
             this.startAnimationLoop();
         }
@@ -1656,6 +1683,11 @@ export class EngineRuntime extends AppRuntime implements RuntimeContext {
                 this.initAnimationLoop(false);
             }
         });
+        console.log(`[Startup] initAnimationLoop SUCCESS duration=${(performance.now() - startedAt).toFixed(2)}ms`);
+        } catch (error) {
+            console.error(`[Startup] initAnimationLoop ERROR duration=${(performance.now() - startedAt).toFixed(2)}ms`, error);
+            throw error;
+        }
     }
 
     private removeAnimationListener(): void {
@@ -1741,12 +1773,12 @@ export class EngineRuntime extends AppRuntime implements RuntimeContext {
         let physics: IPhysics;
         try {
             SceneLoadProfiler.begin("physicsCreate");
-            physics = await this.physics.create(
+            physics = await measureStartup("physics.create", () => this.physics.create(
                 this.editor!.sceneID!,
                 this.scene,
                 isMultiplayer,
                 maxMultiplayerClientsPerRoom,
-            );
+            ));
             SceneLoadProfiler.end("physicsCreate");
         } catch (err) {
             console.error("Physics failed to start", err);
@@ -1759,9 +1791,9 @@ export class EngineRuntime extends AppRuntime implements RuntimeContext {
 
         try {
             SceneLoadProfiler.begin("playerSystemsCreate");
-            const promise1 = this.playerEvent?.create(this.scene, this.camera, this.renderer, this.scripts);
+            const promise1 = measureStartup("playerEvent.create", () => this.playerEvent?.create(this.scene, this.camera, this.renderer, this.scripts));
             //const promise2 = this.control?.create(physics, this.scene, this.camera, this.renderer, this);
-            const promise3 = this.audio?.create(this.scene, this.camera, this.renderer);
+            const promise3 = measureStartup("audio.create", () => this.audio?.create(this.scene, this.camera, this.renderer));
             //let promise7 = this.webvr.create(this.scene, this.camera, this.renderer);
             await Promise.all([promise1, promise3]);
             SceneLoadProfiler.end("playerSystemsCreate");
@@ -1772,7 +1804,7 @@ export class EngineRuntime extends AppRuntime implements RuntimeContext {
 
         try {
             SceneLoadProfiler.begin("aiWorldControlCreate");
-            await this.aiWorldControl?.create(this.scene, this.camera, this.renderer, this.editor?.sceneID, this);
+            await measureStartup("aiWorldControl.create", () => this.aiWorldControl?.create(this.scene, this.camera, this.renderer, this.editor?.sceneID, this));
             SceneLoadProfiler.end("aiWorldControlCreate");
         } catch (err) {
             console.error("AiWorldControl failed to start", err);
@@ -1783,7 +1815,7 @@ export class EngineRuntime extends AppRuntime implements RuntimeContext {
 
         try {
             SceneLoadProfiler.begin("gameCreate");
-            await this.game.create(
+            await measureStartup("game.create", () => this.game.create(
                 physics,
                 this.physics,
                 this.physics.multiplayerState!,
@@ -1794,7 +1826,7 @@ export class EngineRuntime extends AppRuntime implements RuntimeContext {
                 useInstancing,
                 isMultiplayer,
                 this.animations,
-            );
+            ));
             SceneLoadProfiler.end("gameCreate");
 
             // Pre-compile all material render pipelines now that the scene is
@@ -1815,7 +1847,7 @@ export class EngineRuntime extends AppRuntime implements RuntimeContext {
                 };
                 if (this.scene && this.camera && r?.compileAsync && (r.hasInitialized?.() ?? true)) {
                     SceneLoadProfiler.begin("precompileShaders");
-                    await r.compileAsync(this.scene, this.camera);
+                    await measureStartup("renderer.compileAsync", () => r.compileAsync!(this.scene, this.camera));
                     SceneLoadProfiler.end("precompileShaders");
                 }
             } catch (e) {
@@ -2189,15 +2221,24 @@ this.playerMask.hide();
     };
 
     startScheduledAnimationLoop(): void {
+        const startedAt = performance.now();
+        console.log("[Startup] startScheduledAnimationLoop START");
+        try {
         if (this.frameOrchestrator?.isRenderSchedulingEnabled()) {
             void this.renderer.setAnimationLoop(null);
             this.frameTimer.reset();
             this.lastScheduledFrameTs = null;
             this.scheduledFrameSeq = 0;
             this.frameOrchestrator.startAnimationLoop(this.dispatchScheduledAnimationFrame);
+            console.log(`[Startup] startScheduledAnimationLoop SUCCESS duration=${(performance.now() - startedAt).toFixed(2)}ms`);
             return;
         }
         void this.renderer.setAnimationLoop(this.legacyAnimationLoopCallback);
+        console.log(`[Startup] startScheduledAnimationLoop SUCCESS duration=${(performance.now() - startedAt).toFixed(2)}ms`);
+        } catch (error) {
+            console.error(`[Startup] startScheduledAnimationLoop ERROR duration=${(performance.now() - startedAt).toFixed(2)}ms`, error);
+            throw error;
+        }
     }
 
     stopScheduledAnimationLoop(): void {

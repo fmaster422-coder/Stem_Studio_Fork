@@ -33,6 +33,19 @@ import {PriorityTaskQueue} from "../../../utils/PriorityTaskQueue";
 import {applyHumanoidAnimations} from "../animations/applyHumanoidAnimations";
 import {loadHumanoidAnimations} from "../animations/loadHumanoidAnimations";
 
+const measureStartupSync = <T>(label: string, operation: () => T): T => {
+    const startedAt = performance.now();
+    console.log(`[Startup] ${label} START`);
+    try {
+        const result = operation();
+        console.log(`[Startup] ${label} SUCCESS duration=${(performance.now() - startedAt).toFixed(2)}ms`);
+        return result;
+    } catch (error) {
+        console.error(`[Startup] ${label} ERROR duration=${(performance.now() - startedAt).toFixed(2)}ms`, error);
+        throw error;
+    }
+};
+
 interface ModelLoaderOptions {
     Type?: string;
     ForceGaussianSplatPly?: boolean;
@@ -152,13 +165,13 @@ class ModelLoader extends BaseLoader {
                     return null;
                 }
 
-                this.processModel(instance, options, environment);
+                measureStartupSync("ModelLoader.processModel", () => this.processModel(instance, options, environment));
                 instance.updateMatrixWorld(true);
                 return instance;
             }
 
-            const cloned = cloneObject(obj, {cloneMaterials: true});
-            this.processModel(cloned, options, environment);
+            const cloned = measureStartupSync("ModelLoader.cloneObject", () => cloneObject(obj, {cloneMaterials: true}));
+            measureStartupSync("ModelLoader.processModel", () => this.processModel(cloned, options, environment));
             cloned.updateMatrixWorld(true);
             return cloned;
         });
@@ -230,11 +243,15 @@ class ModelLoader extends BaseLoader {
         // merge helper skips slots the model already covers, so per-model
         // animations win.
         if (obj.userData?.isHumanoid === true) {
+            const animationsStartedAt = performance.now();
+            console.log("[Startup] ModelLoader.loadHumanoidAnimations START");
             void loadHumanoidAnimations()
                 .then(clips => {
+                    console.log(`[Startup] ModelLoader.loadHumanoidAnimations SUCCESS duration=${(performance.now() - animationsStartedAt).toFixed(2)}ms`);
                     if (clips.length) applyHumanoidAnimations(obj, clips);
                 })
                 .catch(err => {
+                    console.error(`[Startup] ModelLoader.loadHumanoidAnimations ERROR duration=${(performance.now() - animationsStartedAt).toFixed(2)}ms`, err);
                     console.warn("[ModelLoader] Failed to apply humanoid animations", err);
                 });
         }
@@ -245,11 +262,14 @@ class ModelLoader extends BaseLoader {
         options?: ModelLoaderOptions,
         environment?: ModelLoaderEnvironment,
     ): Promise<Object3D | null> {
+        const startedAt = performance.now();
+        console.log("[Startup] ModelLoader._load START");
         const cacheKey = options?.CacheKey || url;
         const type = options?.Type;
 
         if (type === undefined) {
             console.warn(`ModelLoader: no type parameters, and cannot load.`);
+            console.log(`[Startup] ModelLoader._load SUCCESS duration=${(performance.now() - startedAt).toFixed(2)}ms`);
             return new Promise(resolve => {
                 resolve(null);
             });
@@ -268,6 +288,7 @@ class ModelLoader extends BaseLoader {
         let LoaderCtor = Loaders[type];
         if (LoaderCtor === undefined) {
             console.warn(`ModelLoader: no ${type} loader.`);
+            console.log(`[Startup] ModelLoader._load SUCCESS duration=${(performance.now() - startedAt).toFixed(2)}ms`);
             return Promise.resolve(null);
         }
 
@@ -284,10 +305,11 @@ class ModelLoader extends BaseLoader {
         return new Promise(resolve => {
             const newLoader = new LoaderCtor();
 
-            newLoader
+            const loadPromise = newLoader
                 .load(url, options, environment)
                 .then((obj: Object3D | null) => {
                     if (!obj || !obj.userData) {
+                        console.log(`[Startup] ModelLoader._load SUCCESS duration=${(performance.now() - startedAt).toFixed(2)}ms`);
                         resolve(null);
                         return;
                     }
@@ -299,11 +321,15 @@ class ModelLoader extends BaseLoader {
                     if (!isGaussianSplatObject(obj)) {
                         ModelLoader.cache.set(cacheKey, obj);
                     }
+                    console.log(`[Startup] ModelLoader._load SUCCESS duration=${(performance.now() - startedAt).toFixed(2)}ms`);
                     resolve(obj);
                 })
                 .finally(() => {
                     newLoader.dispose();
                 });
+            void loadPromise.then(undefined, error => {
+                console.error(`[Startup] ModelLoader._load ERROR duration=${(performance.now() - startedAt).toFixed(2)}ms`, error);
+            });
         });
     }
 

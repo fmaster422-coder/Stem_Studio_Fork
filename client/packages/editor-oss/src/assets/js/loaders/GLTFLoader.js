@@ -417,6 +417,8 @@ class _GLTFLoader extends BaseLoader {
     async load(url, options = {}) {
         const fileBlobMap = options?.fileBlobMap;
         if (fileBlobMap && typeof fileBlobMap.size === "number" && fileBlobMap.size > 0) {
+            const startedAt = performance.now();
+            console.log("[Startup] GLTFLoader.load fileBlobMap START");
             try {
                 const obj3d = await new GLTFLoaderExtended().load(
                     url,
@@ -433,14 +435,18 @@ class _GLTFLoader extends BaseLoader {
                     dropMipmapsInObject(obj3d, MAX_MOBILE_MIPMAP_RESOLUTION);
                 }
 
+                console.log(`[Startup] GLTFLoader.load fileBlobMap SUCCESS duration=${(performance.now() - startedAt).toFixed(2)}ms`);
                 return obj3d;
             } catch (error) {
+                console.error(`[Startup] GLTFLoader.load fileBlobMap ERROR duration=${(performance.now() - startedAt).toFixed(2)}ms`, error);
                 console.error("Failed to load GLTF:", error);
                 console.error("GLTF URL:", url);
                 return null;
             }
         }
 
+        const startedAt = performance.now();
+        console.log("[Startup] GLTFLoader.load standard START");
         try {
             const resolvedUrl = await loadGLTFWithAssetResolution(url);
 
@@ -460,10 +466,12 @@ class _GLTFLoader extends BaseLoader {
                             dropMipmapsInObject(obj3d, MAX_MOBILE_MIPMAP_RESOLUTION);
                         }
 
+                        console.log(`[Startup] GLTFLoader.load standard SUCCESS duration=${(performance.now() - startedAt).toFixed(2)}ms`);
                         resolve(obj3d);
                     },
                     undefined,
                     (error) => {
+                        console.error(`[Startup] GLTFLoader.load standard ERROR duration=${(performance.now() - startedAt).toFixed(2)}ms`, error);
                         console.error("Failed to load GLTF:", error);
                         console.error("GLTF URL:", resolvedUrl);
                         // Check if error contains information about the file content
@@ -475,8 +483,11 @@ class _GLTFLoader extends BaseLoader {
                 );
             });
         } catch (error) {
+            console.error(`[Startup] GLTFLoader.load standard resolution ERROR duration=${(performance.now() - startedAt).toFixed(2)}ms`, error);
             console.error("Failed to resolve GLTF asset:", error);
             return new Promise(resolve => {
+                const fallbackStartedAt = performance.now();
+                console.log("[Startup] GLTFLoader.load fallback START");
                 this.loader.load(
                     url,
                     result => {
@@ -492,10 +503,12 @@ class _GLTFLoader extends BaseLoader {
                             dropMipmapsInObject(obj3d, MAX_MOBILE_MIPMAP_RESOLUTION);
                         }
 
+                        console.log(`[Startup] GLTFLoader.load fallback SUCCESS duration=${(performance.now() - fallbackStartedAt).toFixed(2)}ms`);
                         resolve(obj3d);
                     },
                     undefined,
                     (error) => {
+                        console.error(`[Startup] GLTFLoader.load fallback ERROR duration=${(performance.now() - fallbackStartedAt).toFixed(2)}ms`, error);
                         console.error("Failed to load GLTF:", error);
                         console.error("GLTF URL:", url);
                         // Check if error contains information about the file content

@@ -62,18 +62,20 @@ class PlayerLoadMask extends PlayerComponent {
         this.container.style.display = "flex";
         this.status.innerHTML = "";
         this.status.style.display = "inline-block";
+        console.log("[Startup] PlayerLoadMask VISIBLE");
     }
 
     hide() {
-    if (this.container) {
-        this.container.style.display = "none";
-    }
+        if (this.container) {
+            this.container.style.display = "none";
+        }
 
-    if (this.status) {
-        this.status.style.display = "none";
-        this.status.innerHTML = "";
+        if (this.status) {
+            this.status.style.display = "none";
+            this.status.innerHTML = "";
+        }
+        console.log("[Startup] PlayerLoadMask HIDDEN");
     }
-}
 
     dispose() {}
 }
