@@ -8,6 +8,7 @@ export interface IScene extends Document {
     Collaborators: string[];
     IsMultiplayer: boolean;
     IsCollaborative: boolean;
+    IsPublic: boolean;
     ConversationHistory: {
         [conversationId: string]: {
             [roomId: string]: Array<{
@@ -24,6 +25,7 @@ const SceneSchenma: Schema = new Schema<IScene>({
     UserID: { type: String, required: true },
     Collaborators: { type: [String], default: [] },
     IsMultiplayer: { type: Boolean, default: false },
+    IsPublic: { type: Boolean, default: false },
     ConversationHistory: {
         type: Map,
         of: {

@@ -77,12 +77,12 @@ export class PrivateRoomValidator {
         }
 
         // Validate maxPlayers
-        if (typeof req.maxPlayers !== 'number') {
-            errors.push('Max players must be a number');
+        if (typeof req.maxPlayers !== 'number' || !Number.isInteger(req.maxPlayers)) {
+            errors.push('Max players must be an integer');
         } else if (req.maxPlayers < 2) {
             errors.push('Max players must be at least 2');
-        } else if (req.maxPlayers > 50) {
-            errors.push('Max players cannot exceed 50');
+        } else if (req.maxPlayers > 5) {
+            errors.push('Max players cannot exceed 5');
         }
 
         //Validate name
@@ -170,12 +170,12 @@ export class PrivateRoomValidator {
 
         // Validate maxPlayers if provided
         if (req.maxPlayers !== undefined) {
-            if (typeof req.maxPlayers !== 'number') {
-                errors.push('Max players must be a number');
+            if (typeof req.maxPlayers !== 'number' || !Number.isInteger(req.maxPlayers)) {
+                errors.push('Max players must be an integer');
             } else if (req.maxPlayers < 2) {
                 errors.push('Max players must be at least 2');
-            } else if (req.maxPlayers > 50) {
-                errors.push('Max players cannot exceed 50');
+            } else if (req.maxPlayers > 5) {
+                errors.push('Max players cannot exceed 5');
             }
         }
 

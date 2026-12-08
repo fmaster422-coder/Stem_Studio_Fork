@@ -1,72 +1,61 @@
-import { firebaseService } from "../firebase/firebase.service.js";
+import { firebaseService, type DecodedIdToken } from "../firebase/firebase.service.js";
 import { Scene } from "../models/Scene.js";
 import { Types } from "mongoose";
-import { Room } from "@colyseus/core";
 import { GameRoomState } from "../rooms/schema/GameRoomState.js";
+import { PrivateRoom } from "../models/PrivateRoom.js";
 
 export default class AuthManager {
-    public static async verifyUser(
-        room: Room<GameRoomState>,
-        isAuthRequired: boolean,
-        token: string
-    ): Promise<boolean> {
-        if (!isAuthRequired) return true;
+    /** Firebase identity is mandatory for every network room, regardless of client options. */
+    public static async verifyToken(token: string | undefined): Promise<DecodedIdToken | null> {
         if (!token) {
             console.error("Authentication token is required.");
-            return false;
+            return null;
         }
+        return firebaseService.verifyIdToken(token);
+    }
 
+    public static async canAccessScene(sceneId: string, user: DecodedIdToken): Promise<boolean> {
         try {
-            const decodedToken = await firebaseService.verifyIdToken(token);
-            if (!decodedToken) {
-                console.error("Invalid authentication token.");
-                return false;
-            }
-
-            const userId = decodedToken.uid;
-            const email = decodedToken.email;
-            const isAdmin = await this.isUserAdmin(userId);
-            if (isAdmin) {
-                console.log(`Admin user authenticated: ${decodedToken.email || decodedToken.uid}`);
+            const roles = Array.isArray(user.roles) ? user.roles : [];
+            if (user.admin === true || user.isAdmin === true || user.role === 'admin' || roles.includes('admin')) {
                 return true;
             }
-            const scene = await Scene.findOne({
-                ID: new Types.ObjectId(room.roomName),
-                $or: [{ UserID: userId }, { Collaborators: { $in: [email] } }],
-            }).lean();
-
-            if (!scene) {
-                console.error(`User ${email} is not a collaborator or owner of scene ${room.roomId}`);
-                return false;
-            }
-
-            console.log(`User authenticated successfully: ${decodedToken.email || decodedToken.uid}`);
-            return true;
+            if (!Types.ObjectId.isValid(sceneId)) return false;
+            const scene = await Scene.findOne({ ID: new Types.ObjectId(sceneId) }).lean();
+            if (!scene) return false;
+            const record = scene as typeof scene & { IsPublic?: boolean };
+            return record.UserID === user.uid ||
+                (Boolean(user.email) && (record.Collaborators || []).includes(user.email!)) ||
+                record.IsPublic === true;
         } catch (error) {
-            console.error("Authentication error:", error);
+            console.error("Scene access check failed:", error);
             return false;
         }
     }
 
-    /**
-     * @param token - Firebase ID token
-     * @returns Promise<boolean> - true if user is admin, false otherwise
-     */
-    public static async isUserAdmin(userId: string): Promise<boolean> {
-        if (!userId) {
-            console.error("User ID is required to check admin status.");
-            return false;
-        }
+    public static async canJoinRoom(
+        sceneId: string,
+        user: DecodedIdToken,
+        isPrivate: boolean,
+        inviteCode?: string
+    ): Promise<boolean> {
+        if (!isPrivate) return this.canAccessScene(sceneId, user);
+        if (!inviteCode || !Types.ObjectId.isValid(sceneId)) return false;
+        const privateRoom = await PrivateRoom.findOne({
+            inviteCode,
+            sceneId: new Types.ObjectId(sceneId),
+            isActive: true,
+            expiresAt: { $gt: new Date() },
+        }).lean();
+        return Boolean(privateRoom);
+    }
 
-        try {
-            // Use the backend API to check admin status
-            const { default: GameApi } = await import("../api/GameApi.js");
-            const isAdmin = await GameApi.checkAdmin(userId);
-
-            return isAdmin;
-        } catch (error) {
-            console.error("Error checking admin status:", error);
-            return false;
-        }
+    public static async verifyUser(
+        room: { roomName: string; isPrivate?: boolean; state: GameRoomState },
+        token: string | undefined
+    ): Promise<boolean> {
+        const user = await this.verifyToken(token);
+        if (!user) return false;
+        return this.canJoinRoom(room.roomName, user, Boolean(room.isPrivate), room.state?.inviteCode);
     }
 }

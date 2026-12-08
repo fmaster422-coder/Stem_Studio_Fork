@@ -7,7 +7,10 @@ import { matchMaker } from "@colyseus/core";
 import { PrivateRoom, IPrivateRoom } from "../models/PrivateRoom.js";
 import { PrivateRoomLifecycleManager } from "../services/PrivateRoomLifecycleManager.js";
 import { InviteCodeGenerator } from "../utils/InviteCodeGenerator.js";
-import { JoinRoomRequest } from "../utils/PrivateRoomValidator.js";
+import { JoinRoomRequest, PrivateRoomValidator } from "../utils/PrivateRoomValidator.js";
+import AuthManager from "../auth/AuthManager.js";
+import { requireFirebaseAuth } from "../auth/requireFirebaseAuth.js";
+import { requireInviteLookupRateLimit } from "../utils/InviteLookupRateLimit.js";
 
 export interface JoinByInviteCodeResult {
     success: boolean;
@@ -60,58 +63,80 @@ export default class PrivateMatchMaker {
 
     public static getRouter(): express.Router {
         const router = express.Router();
+        router.use(requireFirebaseAuth);
 
         // Create private room
         router.post('/create', async (req, res) => {
-            console.log('POST /private-match/create', req.body);
             try {
                 if (!PrivateMatchMaker.instance) {
                     throw new Error("PrivateMatchMaker is not initialized");
                 }
 
-                const result = await PrivateMatchMaker.instance.createPrivateRoom(req.body);
-                res.status(201).json(result);
+                const user = res.locals.firebaseUser!;
+                if (!(await AuthManager.canAccessScene(req.body?.sceneId, user))) {
+                    res.status(403).json({ message: "You do not have access to this scene" });
+                    return;
+                }
+                const validation = PrivateRoomValidator.validateCreateRequest(req.body);
+                if (!validation.isValid) {
+                    res.status(400).json({ message: "Invalid room request", errors: validation.errors });
+                    return;
+                }
+                const rateLimit = PrivateRoomValidator.checkRoomCreationRateLimit(user.uid);
+                if (!rateLimit.allowed) {
+                    res.status(429).json({ message: "Room creation rate limit exceeded" });
+                    return;
+                }
+                const result = await PrivateMatchMaker.instance.createPrivateRoom({
+                    ...req.body,
+                    token: res.locals.firebaseToken,
+                    user: { ...req.body.user, id: user.uid, email: user.email || "", name: String(req.body.user?.name || "Player").slice(0, 100) },
+                });
+                if (result.success) PrivateRoomValidator.recordRoomCreation(user.uid);
+                res.status(result.success ? 201 : 400).json(result);
 
             } catch (err) {
-                console.error('Error creating private room:', err);
+                console.error('Error creating private room', { errorType: err instanceof Error ? err.name : 'UnknownError' });
                 res.status(500).json({
                     success: false,
-                    message: "Failed to create private room",
-                    error: err instanceof Error ? err.message : 'Unknown error'
+                    message: "Failed to create private room"
                 });
             }
         });
 
         // Join by invite code
-        router.post('/join/:inviteCode', async (req, res) => {
-            console.log(`POST /private-match/join/${req.params.inviteCode}`, req.body);
+        router.post('/join/:inviteCode', requireInviteLookupRateLimit, async (req, res) => {
             try {
                 if (!PrivateMatchMaker.instance) {
                     throw new Error("PrivateMatchMaker is not initialized");
                 }
 
+                const user = res.locals.firebaseUser!;
+                const displayName = String(req.body?.user?.name || "Player").slice(0, 100);
                 const result = await PrivateMatchMaker.instance.joinByInviteCode(
                     req.params.inviteCode,
-                    req.body
+                    {
+                        ...req.body,
+                        token: res.locals.firebaseToken!,
+                        user: { ...req.body?.user, id: user.uid, email: user.email || "", name: displayName },
+                    }
                 );
 
                 const statusCode = result.success ? 200 : 400;
                 res.status(statusCode).json(result);
 
             } catch (err) {
-                console.error('Error joining private room by invite code:', err);
+                console.error('Error joining private room by invite code', { errorType: err instanceof Error ? err.name : 'UnknownError' });
                 res.status(500).json({
                     success: false,
                     status: 'error',
-                    message: "Failed to join private room",
-                    error: err instanceof Error ? err.message : 'Unknown error'
+                    message: "Failed to join private room"
                 });
             }
         });
 
         // Get room info by invite code
-        router.get('/info/:inviteCode', async (req, res) => {
-            console.log(`GET /private-match/info/${req.params.inviteCode}`);
+        router.get('/info/:inviteCode', requireInviteLookupRateLimit, async (req, res) => {
             try {
                 if (!PrivateMatchMaker.instance) {
                     throw new Error("PrivateMatchMaker is not initialized");
@@ -119,7 +144,13 @@ export default class PrivateMatchMaker {
 
                 const result = await PrivateMatchMaker.instance.getRoomInfo(req.params.inviteCode);
                 if (result) {
-                    res.json(result);
+                    res.json({
+                        name: result.name,
+                        currentPlayers: result.currentPlayers,
+                        maxPlayers: result.maxPlayers,
+                        canJoin: result.canJoin,
+                        canJoinWaitingList: result.canJoinWaitingList,
+                    });
                 } else {
                     res.status(404).json({
                         message: 'Private room not found'
@@ -127,10 +158,9 @@ export default class PrivateMatchMaker {
                 }
 
             } catch (err) {
-                console.error('Error getting private room info:', err);
+                console.error('Error getting private room info', { errorType: err instanceof Error ? err.name : 'UnknownError' });
                 res.status(500).json({
-                    message: "Failed to get room info",
-                    error: err instanceof Error ? err.message : 'Unknown error'
+                    message: "Failed to get room info"
                 });
             }
         });
@@ -188,7 +218,22 @@ export default class PrivateMatchMaker {
             // This would typically be called from the PrivateRoomController
             // after all validation is done, so we expect a properly formatted request
 
-            const { sceneId, maxPlayers, settings, token, user } = options;
+            const { sceneId, maxPlayers, settings, token } = options;
+            const authenticatedUser = await AuthManager.verifyToken(token);
+            if (!authenticatedUser || !(await AuthManager.canAccessScene(sceneId, authenticatedUser))) {
+                return { success: false, message: 'Authentication or scene authorization failed' };
+            }
+            if (!Number.isInteger(maxPlayers) || maxPlayers < 2 || maxPlayers > 5) {
+                return { success: false, message: 'maxPlayers must be between 2 and 5' };
+            }
+            if (!settings || typeof settings.allowWaitingList !== 'boolean' || typeof settings.autoStart !== 'boolean') {
+                return { success: false, message: 'Invalid private room settings' };
+            }
+            const user = {
+                ...options.user,
+                id: authenticatedUser.uid,
+                email: authenticatedUser.email || '',
+            };
 
             // Generate unique invite code
             const inviteCode = await InviteCodeGenerator.generateUnique(async (code) => {
@@ -210,8 +255,6 @@ export default class PrivateMatchMaker {
                 ownerId: user ? user.id : undefined
             };
 
-            const reservation = await matchMaker.create(sceneId, roomCreateOptions);
-
             // Create private room database record
             const privateRoom = new PrivateRoom({
                 inviteCode: inviteCode,
@@ -226,6 +269,13 @@ export default class PrivateMatchMaker {
             });
 
             await privateRoom.save();
+            let reservation;
+            try {
+                reservation = await matchMaker.create(sceneId, roomCreateOptions);
+            } catch (error) {
+                await PrivateRoom.deleteOne({ _id: privateRoom._id });
+                throw error;
+            }
 
             return {
                 success: true,
@@ -236,10 +286,10 @@ export default class PrivateMatchMaker {
             };
 
         } catch (error) {
-            console.error('Error creating private room:', error);
+            console.error('Error creating private room', { errorType: error instanceof Error ? error.name : 'UnknownError' });
             return {
                 success: false,
-                message: error instanceof Error ? error.message : 'Failed to create private room'
+                message: 'Failed to create private room'
             };
         }
     }
@@ -264,6 +314,12 @@ export default class PrivateMatchMaker {
         }
 
         try {
+            const authenticatedUser = await AuthManager.verifyToken(joinOptions.token);
+            if (!authenticatedUser || !joinOptions.user) {
+                return { success: false, status: 'invalid', message: 'Invalid authentication token' };
+            }
+            joinOptions.user.id = authenticatedUser.uid;
+            joinOptions.user.email = authenticatedUser.email || '';
             // Lock to prevent race conditions
             await this.lockRedis(normalizedCode);
 
@@ -279,6 +335,16 @@ export default class PrivateMatchMaker {
                     status: 'invalid',
                     message: 'Private room not found or inactive'
                 };
+            }
+
+            const rateLimit = PrivateRoomValidator.checkJoinAttemptRateLimit(authenticatedUser.uid);
+            if (!rateLimit.allowed) {
+                return { success: false, status: 'error', message: 'Join attempt rate limit exceeded' };
+            }
+            PrivateRoomValidator.recordJoinAttempt(authenticatedUser.uid);
+
+            if (!(await AuthManager.canJoinRoom(privateRoom.sceneId.toString(), authenticatedUser, true, normalizedCode))) {
+                return { success: false, status: 'invalid', message: 'You do not have access to this room' };
             }
 
             // Check if user is already in the room or waiting list
@@ -314,7 +380,8 @@ export default class PrivateMatchMaker {
             if (privateRoom.canJoinDirectly()) {
                 // Try to join the Colyseus room directly by finding it via invite code
                 try {
-                    const rooms = await matchMaker.query({ inviteCode: normalizedCode });
+                    const rooms = (await matchMaker.query({ inviteCode: normalizedCode }))
+                        .filter(room => room.name === privateRoom.sceneId.toString() && room.metadata?.isPrivate === true);
 
                     if (rooms.length === 0) {
                         // Room session doesn't exist, try waiting list if available
@@ -342,7 +409,7 @@ export default class PrivateMatchMaker {
                     };
 
                 } catch (colyseusError) {
-                    console.error('Failed to join Colyseus room:', colyseusError);
+                    console.error('Failed to join Colyseus room', { errorType: colyseusError instanceof Error ? colyseusError.name : 'UnknownError' });
 
                     // If Colyseus join failed but room should have space, try waiting list
                     if (privateRoom.settings.allowWaitingList) {
@@ -370,7 +437,7 @@ export default class PrivateMatchMaker {
             }
 
         } catch (error) {
-            console.error('Error joining private room by invite code:', error);
+            console.error('Error joining private room by invite code', { errorType: error instanceof Error ? error.name : 'UnknownError' });
             return {
                 success: false,
                 status: 'error',
@@ -428,10 +495,7 @@ export default class PrivateMatchMaker {
         waitingListCount: number;
         canJoin: boolean;
         canJoinWaitingList: boolean;
-        settings: {
-            allowWaitingList: boolean;
-            autoStart: boolean;
-        };
+        settings: { allowWaitingList: boolean; autoStart: boolean };
         isActive: boolean;
         createdAt: Date;
     } | null> {
@@ -450,13 +514,12 @@ export default class PrivateMatchMaker {
                 return null;
             }
 
-            // Find active Colyseus room to get the roomId
             const rooms = await matchMaker.query({ inviteCode: normalizedCode });
             const activeRoomId = rooms.length > 0 ? rooms[0].roomId : null;
 
             return {
                 name: privateRoom.name,
-                roomId: activeRoomId || '',  // roomId from Colyseus if available
+                roomId: activeRoomId || '',
                 inviteCode: privateRoom.inviteCode,
                 sceneId: privateRoom.sceneId.toString(),
                 ownerId: privateRoom.ownerId,
@@ -467,14 +530,14 @@ export default class PrivateMatchMaker {
                 canJoinWaitingList: privateRoom.settings.allowWaitingList && !privateRoom.canJoinDirectly(),
                 settings: {
                     allowWaitingList: privateRoom.settings.allowWaitingList,
-                    autoStart: privateRoom.settings.autoStart
+                    autoStart: privateRoom.settings.autoStart,
                 },
                 isActive: privateRoom.isActive,
-                createdAt: privateRoom.createdAt
+                createdAt: privateRoom.createdAt,
             };
 
         } catch (error) {
-            console.error('Error getting private room info:', error);
+            console.error('Error getting private room info', { errorType: error instanceof Error ? error.name : 'UnknownError' });
             return null;
         }
     }
@@ -535,7 +598,7 @@ export default class PrivateMatchMaker {
             return !!privateRoom;
 
         } catch (error) {
-            console.error('Error validating invite code:', error);
+            console.error('Error validating invite code', { errorType: error instanceof Error ? error.name : 'UnknownError' });
             return false;
         }
     }
@@ -553,7 +616,7 @@ export default class PrivateMatchMaker {
             return result.modifiedCount > 0;
 
         } catch (error) {
-            console.error('Error deactivating private room:', error);
+            console.error('Error deactivating private room', { errorType: error instanceof Error ? error.name : 'UnknownError' });
             return false;
         }
     }

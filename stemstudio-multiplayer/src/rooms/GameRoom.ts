@@ -38,22 +38,33 @@ export interface RoomCreateOptions {
  * - Owner-controlled room settings updates
  */
 export class GameRoom extends Room<GameRoomState> {
-    maxClients = 4;
+    static readonly MAX_PLAYERS = 5;
+    private static readonly activeRooms = new Map<string, GameRoom>();
+
+    maxClients = GameRoom.MAX_PLAYERS;
     isCollaborative: boolean = false;
     isPrivate: boolean = false;
 
     roomController: IRoomController | undefined;
     private lifecycleManager: PrivateRoomLifecycleManager;
 
+    static findByInviteCode(inviteCode: string): GameRoom | null {
+        for (const room of GameRoom.activeRooms.values()) {
+            if (room.state?.inviteCode === inviteCode) return room;
+        }
+        return null;
+    }
+
     async onCreate(options: RoomCreateOptions) {
-        const { token, isAuthRequired, isCollaborative, simple, isPrivate, inviteCode } = options;
+        const { token, isCollaborative, simple, isPrivate, inviteCode } = options;
 
         this.isCollaborative = isCollaborative;
         this.isPrivate = isPrivate || false;
         this.lifecycleManager = PrivateRoomLifecycleManager.getInstance();
 
         try {
-            const hasAccess = await AuthManager.verifyUser(this, isAuthRequired, token);
+            const user = await AuthManager.verifyToken(token);
+            const hasAccess = user && await AuthManager.canJoinRoom(this.roomName, user, this.isPrivate, inviteCode);
 
             if (!hasAccess) {
                 console.error("User does not have access to join the room.");
@@ -62,14 +73,13 @@ export class GameRoom extends Room<GameRoomState> {
 
             this.autoDispose = true;
             this.setState(new GameRoomState());
-            if (options.maxClients) {
-                this.maxClients = options.maxClients;
-            }
+            this.maxClients = Math.max(2, Math.min(GameRoom.MAX_PLAYERS, Number(options.maxClients) || GameRoom.MAX_PLAYERS));
 
             //set invite code
             this.state.inviteCode = inviteCode ?? InviteCodeGenerator.generate();
             await this.setMetadata({
                 isPrivate: isPrivate,
+                isCollaborative: this.isCollaborative,
                 name: options.name,
                 ownerId: options.ownerId,
                 inviteCode: this.state.inviteCode,
@@ -100,8 +110,9 @@ export class GameRoom extends Room<GameRoomState> {
 
             //ready !
             this.state.ready = true;
+            GameRoom.activeRooms.set(this.roomId, this);
         } catch (error) {
-            console.error("Error during room creation:", error);
+            console.error("Error during room creation", { errorType: error instanceof Error ? error.name : 'UnknownError' });
             throw new Error("Failed to create room due to an error.");
         }
     }
@@ -114,12 +125,17 @@ export class GameRoom extends Room<GameRoomState> {
      * Ensures that private room max player limits are strictly enforced.
      */
     async onJoin(client: Client, options: any) {
-        const { token, isAuthRequired, inviteCode } = options;
+        const { token, inviteCode } = options;
         try {
+            const user = await AuthManager.verifyToken(token);
+            if (!user || !(await AuthManager.canJoinRoom(this.roomName, user, this.isPrivate, inviteCode))) {
+                throw new Error("Authentication or scene authorization failed");
+            }
+
             // Private room validation and capacity enforcement
             if (this.isPrivate && inviteCode) {
                 const privateRoom = await this.validateAndGetPrivateRoom(inviteCode);
-                if (!privateRoom) {
+                if (!privateRoom || privateRoom.sceneId.toString() !== this.roomName || !privateRoom.isActive) {
                     throw new Error("Invalid invite code or room is not available");
                 }
 
@@ -131,25 +147,21 @@ export class GameRoom extends Room<GameRoomState> {
                 }
 
                 // Update Colyseus maxClients to match private room setting
-                this.maxClients = privateRoom.maxPlayers;
+                this.maxClients = Math.min(GameRoom.MAX_PLAYERS, privateRoom.maxPlayers);
             }
 
-            const hasAccess = await AuthManager.verifyUser(this, isAuthRequired, token);
-            if (!hasAccess) {
-                console.error("User does not have access to join the room.");
-                throw new Error("Access denied. User is not authorized to join this room.");
-            }
-
+            const profile = options.user || {};
+            const displayName = profile.name || (typeof user.name === 'string' ? user.name : 'Player');
             const player = new Player(
                 client.id,
                 client.sessionId,
-                options.user.name,
+                displayName,
                 new UserData(
-                    options.user.avatar,
-                    options.user.email,
-                    options.user.username,
-                    options.user.name,
-                    options.user.id
+                    profile.avatar || '',
+                    user.email || '',
+                    profile.username || displayName,
+                    displayName,
+                    user.uid
                 )
             );
 
@@ -173,7 +185,7 @@ export class GameRoom extends Room<GameRoomState> {
                 await this.lock();
             }
         } catch (error) {
-            console.error("Error during player join:", error);
+            console.error("Error during player join", { errorType: error instanceof Error ? error.name : 'UnknownError' });
             throw error; // Re-throw to prevent join
         }
     }
@@ -230,6 +242,7 @@ export class GameRoom extends Room<GameRoomState> {
 
     async onDispose() {
         console.log("room", this.roomId, "disposing...");
+        GameRoom.activeRooms.delete(this.roomId);
 
         this.roomController?.mergePhysicsDataToSnapshot?.(true);
         this.roomController?.clearAllSelections?.();
@@ -263,10 +276,10 @@ export class GameRoom extends Room<GameRoomState> {
                 this.state.privateRoomInfo.allowWaitingList = privateRoom.settings.allowWaitingList;
                 this.state.privateRoomInfo.autoStart = privateRoom.settings.autoStart;
 
-                console.log(`Private room ${this.state.inviteCode} initialized`);
+                console.log("Private room initialized");
             }
         } catch (error) {
-            console.error("Error initializing private room:", error);
+            console.error("Error initializing private room", { errorType: error instanceof Error ? error.name : 'UnknownError' });
         }
     }
 
@@ -288,7 +301,7 @@ export class GameRoom extends Room<GameRoomState> {
 
             return privateRoom;
         } catch (error) {
-            console.error("Error validating private room join:", error);
+            console.error("Error validating private room join", { errorType: error instanceof Error ? error.name : 'UnknownError' });
             return null;
         }
     }

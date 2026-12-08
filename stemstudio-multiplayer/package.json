@@ -39,9 +39,9 @@
     "chai": "^6.2.0",
     "eslint": "^9.37.0",
     "eslint-plugin-import": "^2.32.0",
-    "mocha": "^11.7.4",
+    "mocha": "^12.0.3",
     "rimraf": "^6.0.1",
-    "sinon": "^21.0.0",
+    "sinon": "^21.1.2",
     "supertest": "^7.1.4",
     "tsx": "^4.20.6",
     "typescript": "^5.9.3",
@@ -49,9 +49,8 @@
   },
   "dependencies": {
     "@colyseus/clock": "^1.0.0",
-    "@colyseus/cloud": "^1.0.12",
     "@colyseus/monitor": "^0.15.8",
-    "@colyseus/playground": "^0.15.17",
+    "@colyseus/redis-driver": "^0.15.6",
     "@colyseus/redis-presence": "^0.15.6",
     "@colyseus/schema": "^2.0.36",
     "@colyseus/timer": "^1.0.1",
@@ -59,21 +58,20 @@
     "@colyseus/ws-transport": "^0.15.3",
     "@types/bad-words": "^3.0.3",
     "ammo.js": "^0.0.10",
-    "axios": "^1.7.2",
+    "axios": "^1.22.0",
     "bad-words": "^4.0.0",
-    "colyseus": "^0.15.0",
     "dotenv": "^17.2.3",
-    "express": "^4.18.2",
+    "express": "^4.22.3",
     "express-basic-auth": "^1.2.1",
-    "mongoose": "^8.15.1",
+    "mongoose": "^8.24.12",
     "pako": "^2.1.0",
     "three": "^0.167.1",
-    "ws": "^8.18.3",
+    "ws": "^8.23.1",
     "y-mongodb-provider": "^0.2.1",
     "y-websocket": "^3.0.0",
     "yjs": "^13.6.27"
   },
   "optionalDependencies": {
-    "firebase-admin": "^13.4.0"
+    "firebase-admin": "^14.5.1"
   }
 }

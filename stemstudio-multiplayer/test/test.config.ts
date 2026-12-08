@@ -2,9 +2,24 @@ import { Server } from "@colyseus/core";
 import express from "express";
 import cors from "cors";
 import { GameRoom } from "../src/rooms/GameRoom";
+import AuthManager from "../src/auth/AuthManager";
 import ServerConfig from "../src/ServerConfig";
 
 // Initialize the server for testing
+const originalVerifyToken = AuthManager.verifyToken;
+const originalCanAccessScene = AuthManager.canAccessScene;
+const originalCanJoinRoom = AuthManager.canJoinRoom;
+export const installTestAuth = () => {
+  AuthManager.verifyToken = async (token: string | undefined) => token === "test-token" ? { uid: "test-user-id", email: "test@example.com" } : null;
+  AuthManager.canAccessScene = async () => true;
+  AuthManager.canJoinRoom = async () => true;
+};
+export const restoreTestAuth = () => {
+  AuthManager.verifyToken = originalVerifyToken;
+  AuthManager.canAccessScene = originalCanAccessScene;
+  AuthManager.canJoinRoom = originalCanJoinRoom;
+};
+
 const initializeGameServer = async () => {
   const app = express();
 

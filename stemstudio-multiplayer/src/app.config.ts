@@ -10,23 +10,58 @@ import PrivateMatchMaker from "./rooms/PrivateMatchMaker.js";
 import { PrivateRoomController } from "./controllers/PrivateRoomController.js";
 import console from "node:console";
 import PasswordProtection from "./utils/PasswordProtection.js";
+import mongoose from "mongoose";
 
-export const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'sup3rS3cur3';
+export const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD?.trim();
+export const parseAllowedOrigins = (value = process.env.CORS_ORIGINS, isProduction = process.env.NODE_ENV === 'production'): string[] => {
+    const configured = (value || '').split(',').map(origin => origin.trim()).filter(Boolean);
+    if (configured.length === 0 && isProduction) {
+        throw new Error('CORS_ORIGINS must contain the allowed Stem Studio origins in production.');
+    }
+    return configured.length ? configured : ['http://localhost:3000', 'http://localhost:8080', 'http://127.0.0.1:3000'];
+};
+
+export const isReady = (mongoReady: boolean, firebaseReady: boolean, serverReady: boolean): boolean =>
+    mongoReady && firebaseReady && serverReady;
+
+export const createReadinessHandler = (check: () => boolean) => (_req: Request, res: Response): void => {
+    const ready = check();
+    res.status(ready ? 200 : 503).json({ status: ready ? 'ready' : 'not_ready', timestamp: new Date().toISOString() });
+};
+
+export const createCorsMiddleware = (allowedOrigins: string[]) => cors({
+    origin(origin, callback) {
+        if (!origin || allowedOrigins.includes(origin)) callback(null, true);
+        else callback(new Error('CORS origin denied'));
+    },
+    credentials: false,
+});
 
 let gameServerInstance: any = null;
+let gameServerListening = false;
 let gameRegistration: GameRegistration | null = null;
 let privateRoomController: PrivateRoomController | null = null;
 
 export const catchAllErrors = (err: Error, req: Request, res: Response, next: NextFunction) => {
-    console.error(`API error: ${req.path}\n ${JSON.stringify(err)}`, next);
-    res.status(500).json({
-        message: err.message
+    if (res.headersSent) return next(err);
+    const status = err.message === 'CORS origin denied' ? 403 : 500;
+    console.error(`API error: ${req.method} ${typeof req.route?.path === 'string' ? req.route.path : 'unmatched route'}`);
+    res.status(status).json({
+        message: status === 403 ? 'Origin not allowed' : 'Internal server error'
     });
 };
 
 export const initColyseus = async () => {
     console.info("Initializing express");
+    await firebaseService.initialize();
+    if (mongoose.connection.readyState !== 1) {
+        throw new Error('MongoDB must be connected before starting the multiplayer server.');
+    }
+    const allowedOrigins = parseAllowedOrigins();
     const app = express();
+    // Render terminates TLS in front of this single-instance service. Trust one
+    // proxy hop in production so req.ip is the client address for abuse limits.
+    app.set('trust proxy', process.env.NODE_ENV === 'production' ? 1 : false);
 
     const transport = ServerConfig.getTransport(app);
     const gameServerOptions = ServerConfig.getServerConfig(transport);
@@ -51,7 +86,7 @@ export const initColyseus = async () => {
     gameRegistration.startPeriodicCheck();
 
     // Default middlewares
-    app.use(cors());
+    app.use(createCorsMiddleware(allowedOrigins));
     app.use(express.json());
 
     // Disable cache middleware
@@ -78,18 +113,13 @@ export const initColyseus = async () => {
         res.status(200).json({ status: 'ok', timestamp: new Date().toISOString() });
     });
 
-    app.get('/ready', (req: Request, res: Response) => {
-        res.status(200).json({ status: 'ready', timestamp: new Date().toISOString() });
-    });
+    app.get('/ready', createReadinessHandler(() =>
+        isReady(mongoose.connection.readyState === 1, firebaseService.isInitialized(), gameServerListening)
+    ));
 
     //must be the last middleware
     app.use(catchAllErrors);
 
-    try {
-        await firebaseService.initialize();
-    } catch (error) {
-        console.error("Failed to initialize Firebase:", error);
-    }
-
-    gameServerInstance.listen(parseInt(process.env.PORT ?? "2567"));
+    await gameServerInstance.listen(parseInt(process.env.PORT ?? "2567"));
+    gameServerListening = true;
 };

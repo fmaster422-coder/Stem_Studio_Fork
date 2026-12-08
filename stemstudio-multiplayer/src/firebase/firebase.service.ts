@@ -2,10 +2,11 @@ import axios from "axios";
 import * as fs from "fs";
 import * as path from "path";
 
-type DecodedIdToken = { uid: string; email?: string; [k: string]: unknown };
+export type DecodedIdToken = { uid: string; email?: string; [k: string]: unknown };
 type UserRecord = { uid: string; email?: string; [k: string]: unknown };
 
-type FirebaseAdmin = typeof import("firebase-admin");
+type FirebaseAdmin = Pick<typeof import("firebase-admin"), "getApps" | "initializeApp" | "cert">
+  & Pick<typeof import("firebase-admin/auth"), "getAuth">;
 
 class FirebaseService {
   private admin: FirebaseAdmin | null = null;
@@ -16,51 +17,50 @@ class FirebaseService {
 
     const firebaseConfigPath = process.env.FIREBASE_CONFIG_PATH;
     if (!firebaseConfigPath) {
-      console.warn(
-        'FIREBASE_CONFIG_PATH not set — skipping Firebase Admin initialization. ' +
-        'Identity verification will be unavailable; single-machine / local-dev deployments can ignore this.'
-      );
-      return;
+            throw new Error('FIREBASE_CONFIG_PATH is required; multiplayer authentication cannot be disabled.');
     }
 
     let admin: FirebaseAdmin;
     try {
-      admin = (await import("firebase-admin")) as unknown as FirebaseAdmin;
+      const [adminApp, adminAuth] = await Promise.all([
+        import("firebase-admin"),
+        import("firebase-admin/auth"),
+      ]);
+      admin = { ...adminApp, ...adminAuth };
     } catch {
-      console.warn(
-        'firebase-admin module not installed — skipping Firebase Admin initialization. ' +
-        'Install it with `npm install firebase-admin` to enable token verification.'
-      );
-      return;
+      throw new Error('firebase-admin is required to verify multiplayer Firebase tokens.');
     }
 
     try {
-      if (admin.apps?.length > 0) {
+      if (admin.getApps().length > 0) {
         this.admin = admin;
         this.initialized = true;
         return;
       }
       const serviceAccountPath = path.join(process.cwd(), firebaseConfigPath);
       if (!fs.existsSync(serviceAccountPath)) {
-        console.warn('Firebase service account file not found at:', serviceAccountPath);
-        return;
+        throw new Error(`Firebase service account file not found at ${serviceAccountPath}`);
       }
       const serviceAccount = JSON.parse(fs.readFileSync(serviceAccountPath, 'utf8'));
-      admin.initializeApp({ credential: admin.credential.cert(serviceAccount) });
+      admin.initializeApp({ credential: admin.cert(serviceAccount) });
       this.admin = admin;
       this.initialized = true;
       console.log('Firebase Admin SDK initialized successfully');
     } catch (error) {
-      console.error('Failed to initialize Firebase Admin SDK:', error);
+      console.error('Failed to initialize Firebase Admin SDK', { errorType: error instanceof Error ? error.name : 'UnknownError' });
+      throw error;
     }
   }
 
   async verifyIdToken(idToken: string): Promise<DecodedIdToken | null> {
     if (!this.initialized || !this.admin) return null;
     try {
-      return await this.admin.auth().verifyIdToken(idToken) as DecodedIdToken;
+      return await this.admin.getAuth().verifyIdToken(idToken) as DecodedIdToken;
     } catch (error) {
-      console.error('Firebase token verification failed:', error);
+      console.error('Firebase token verification failed', {
+        errorType: error instanceof Error ? error.name : 'UnknownError',
+        code: typeof error === 'object' && error !== null && 'code' in error ? String(error.code) : undefined,
+      });
       return null;
     }
   }
@@ -68,7 +68,7 @@ class FirebaseService {
   async getUserByEmail(email: string): Promise<UserRecord | null> {
     if (!this.initialized || !this.admin) return null;
     try {
-      return await this.admin.auth().getUserByEmail(email) as unknown as UserRecord;
+      return await this.admin.getAuth().getUserByEmail(email) as unknown as UserRecord;
     } catch (error) {
       console.error('Failed to get user by email:', error);
       return null;
@@ -78,7 +78,7 @@ class FirebaseService {
   async getUserByUid(uid: string): Promise<UserRecord | null> {
     if (!this.initialized || !this.admin) return null;
     try {
-      return await this.admin.auth().getUser(uid) as unknown as UserRecord;
+      return await this.admin.getAuth().getUser(uid) as unknown as UserRecord;
     } catch (error) {
       console.error('Failed to get user by UID:', error);
       return null;
@@ -91,9 +91,9 @@ class FirebaseService {
       return null;
     }
     try {
-      return await this.admin.auth().createCustomToken(uid);
+      return await this.admin.getAuth().createCustomToken(uid);
     } catch (error) {
-      console.error('Failed to create custom token:', error);
+      console.error('Failed to create custom token', { errorType: error instanceof Error ? error.name : 'UnknownError' });
       return null;
     }
   }
@@ -112,7 +112,7 @@ class FirebaseService {
       );
       return response.data.idToken as string;
     } catch (error) {
-      console.error('Failed to exchange custom token for ID token:', error);
+      console.error('Failed to exchange custom token for ID token', { errorType: error instanceof Error ? error.name : 'UnknownError' });
       return null;
     }
   }

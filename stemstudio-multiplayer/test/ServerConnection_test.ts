@@ -3,7 +3,7 @@ import { ColyseusTestServer, boot } from "@colyseus/testing";
 import { Client } from "@colyseus/core";
 
 // Import test configuration
-import testConfig from "./test.config";
+import testConfig, { installTestAuth, restoreTestAuth } from "./test.config";
 import { GameRoomState } from "../src/rooms/schema/GameRoomState";
 import { GameRoom } from "../src/rooms/GameRoom";
 
@@ -11,6 +11,7 @@ describe("Colyseus Server Connection and Room Registration Tests", () => {
   let colyseus: ColyseusTestServer;
 
   before(async () => {
+    installTestAuth();
     console.log("Starting Colyseus test server...");
     colyseus = await boot(testConfig);
     console.log("Colyseus test server started successfully");
@@ -19,6 +20,7 @@ describe("Colyseus Server Connection and Room Registration Tests", () => {
   after(async () => {
     console.log("Shutting down Colyseus test server...");
     await colyseus.shutdown();
+    restoreTestAuth();
     console.log("Colyseus test server shut down");
   });
 
@@ -110,7 +112,7 @@ describe("Colyseus Server Connection and Room Registration Tests", () => {
       const playerData = room.state.players.get(client.sessionId);
       assert.ok(playerData, "Player should exist in room state");
       assert.strictEqual(playerData.name, "Test Client", "Player should have correct name");
-      assert.strictEqual(playerData.user.email, "testclient@example.com", "Player should have correct email");
+      assert.strictEqual(playerData.user.email, "test@example.com", "Player email should come from the verified Firebase identity");
 
       console.log(`Client connected with session ID: ${client.sessionId}`);
       console.log(`Player in room state: ${playerData.name}`);
@@ -215,6 +217,36 @@ describe("Colyseus Server Connection and Room Registration Tests", () => {
   });
 
   describe("Room State Management", () => {
+    it("enforces five players maximum even when the request asks for more", async () => {
+      const room = await colyseus.createRoom<GameRoomState>("state_test_room", {
+        name: "capacity-test",
+        simple: true,
+        maxClients: 40,
+        user: { name: "Host", email: "host@example.com", username: "host", avatar: "", id: "spoofed-id" },
+        token: "test-token",
+        isCollaborative: false,
+        isAuthRequired: false,
+      });
+      assert.strictEqual(room.maxClients, 5);
+
+      const clients = [];
+      for (let index = 0; index < 5; index++) {
+        clients.push(await colyseus.connectTo(room, {
+          user: { name: `Player ${index + 1}`, email: "test@example.com", username: `player${index + 1}`, avatar: "", id: `fake-${index}` },
+          token: "test-token",
+          isAuthRequired: false,
+        }));
+      }
+      assert.strictEqual(room.clients.length, 5);
+      await assert.rejects(colyseus.connectTo(room, {
+        user: { name: "Player 6", email: "test@example.com", username: "player6", avatar: "", id: "fake-6" },
+        token: "test-token",
+        isAuthRequired: false,
+      }));
+      assert.strictEqual(room.clients.length, 5);
+      await Promise.all(clients.map(client => client.leave()));
+    });
+
     it("should properly initialize room state", async () => {
       const roomOptions = {
         name: "state-test-room",

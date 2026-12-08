@@ -6,6 +6,18 @@ import type { RoomListingData } from "@colyseus/core/build/matchmaker/driver/ind
 import type { RoomCreateOptions } from "./GameRoom.js";
 import { matchMaker } from "@colyseus/core";
 import PrivateMatchMaker from "./PrivateMatchMaker.js";
+import AuthManager from "../auth/AuthManager.js";
+import { requireFirebaseAuth } from "../auth/requireFirebaseAuth.js";
+import { PrivateRoom } from "../models/PrivateRoom.js";
+import { requireInviteLookupRateLimit } from "../utils/InviteLookupRateLimit.js";
+
+export const clampRoomCapacity = (requested: unknown): number => {
+    const capacity = Number(requested);
+    return Number.isFinite(capacity) && capacity > 0
+        ? Math.max(2, Math.min(GameRoomCapacity, Math.floor(capacity)))
+        : GameRoomCapacity;
+};
+const GameRoomCapacity = 5;
 
 type RoomInfo = {
     roomId: string;
@@ -26,8 +38,10 @@ export default class MatchMaker {
 
     public static getRouter(): express.Router {
         const router = express.Router();
+        router.use(requireFirebaseAuth);
 
-        router.get("/:sceneId/:inviteCode", async (req: express.Request, res: express.Response) => {
+        router.get("/:sceneId/:inviteCode", requireInviteLookupRateLimit, async (req: express.Request, res: express.Response, next) => {
+          try {
             const sceneId = req.params.sceneId;
             const inviteCode = req.params.inviteCode;
             let roomInfo: RoomInfo | null = null;
@@ -68,36 +82,73 @@ export default class MatchMaker {
                 return;
             }
 
+            const user = res.locals.firebaseUser!;
+            if (!(await AuthManager.canJoinRoom(sceneId, user, roomInfo.isPrivate, inviteCode))) {
+                res.status(403).json({ message: "You do not have access to this room" });
+                return;
+            }
+
             res.status(200).json(roomInfo);
+          } catch (error) { next(error); }
         });
 
 
-        router.post('/:sceneId', async (req, res, next) => {
-            console.log(`POST /match/scenes/:sceneId`, req.params, req.headers, req.body);
+        router.post('/:sceneId', (req, res, next) => req.body?.code ? requireInviteLookupRateLimit(req, res, next) : next(), async (req, res, next) => {
             try {
                 if (!MatchMaker.instance) {
                     throw new Error("MatchMaker is not initialized");
                 }
                 const sceneId = req.params.sceneId;
-                const inviteCode = req.body.code;
-                const roomCreateOptions =  req.body.options as RoomCreateOptions;
+                const inviteCode = typeof req.body?.code === 'string' ? req.body.code : undefined;
+                const requestedOptions = req.body?.options as Partial<RoomCreateOptions> | undefined;
+                if (!requestedOptions || !requestedOptions.user) {
+                    res.status(400).json({ message: "Room options and user profile are required" });
+                    return;
+                }
+                const user = res.locals.firebaseUser!;
+                const roomCreateOptions = {
+                    ...requestedOptions,
+                    maxClients: clampRoomCapacity(requestedOptions.maxClients),
+                    token: res.locals.firebaseToken!,
+                    isAuthRequired: true,
+                    isPrivate: false,
+                    user: { ...requestedOptions.user, id: user.uid, email: user.email || "" },
+                } as RoomCreateOptions;
                 //join by invite code
                 if (inviteCode) {
-                    const room = await MatchMaker.instance.getRoomByInviteCode(sceneId, inviteCode);
+                    const privateRoom = await PrivateRoom.findOne({
+                        inviteCode,
+                        sceneId,
+                        isActive: true,
+                        expiresAt: { $gt: new Date() },
+                    });
+                    if (!privateRoom && !(await AuthManager.canAccessScene(sceneId, user))) {
+                        res.status(403).json({ message: "You do not have access to this scene or room" });
+                        return;
+                    }
+                    if (privateRoom) {
+                        roomCreateOptions.isPrivate = true;
+                        roomCreateOptions.name = privateRoom.name;
+                        roomCreateOptions.ownerId = privateRoom.ownerId;
+                        roomCreateOptions.inviteCode = inviteCode;
+                        roomCreateOptions.maxClients = Math.min(privateRoom.maxPlayers, GameRoomCapacity);
+                    }
+                    if (privateRoom && !await AuthManager.canJoinRoom(sceneId, user, true, inviteCode)) {
+                        res.status(403).json({ message: "You do not have access to this scene or room" });
+                        return;
+                    }
+                    const room = privateRoom ? await MatchMaker.instance.getRoomByInviteCode(sceneId, inviteCode) : null;
                     let roomId = room ? room.roomId : null;
                     if (!roomId) {
-                        //find a private room with this inviteCode
-                        const roomInfo = await PrivateMatchMaker.getInstance().getRoomInfo(inviteCode);
-                        if (roomInfo && roomInfo.sceneId === sceneId) {
-                            //TODO: lock inviteCode
-                            //create room instance
-                            roomCreateOptions.isPrivate = true;
-                            roomCreateOptions.name = roomInfo.name;
-                            roomCreateOptions.ownerId = roomInfo.ownerId;
-                            roomCreateOptions.inviteCode = inviteCode;
+                        if (privateRoom) {
+                            const existingPrivateRooms = (await matchMaker.query({ name: sceneId }))
+                                .filter(listing => listing.metadata?.isPrivate === true && listing.metadata?.inviteCode === inviteCode);
+                            if (existingPrivateRooms.some(listing => listing.clients >= listing.maxClients)) {
+                                res.status(409).json({ message: "Private room is full" });
+                                return;
+                            }
                             const reservation = await matchMaker.create(sceneId, roomCreateOptions);
                             roomId = reservation.room.roomId;
-                            //TODO: unlock inviteCode
                         }
                     }
                     if (roomId) {
@@ -107,10 +158,14 @@ export default class MatchMaker {
                     } else {
                         res.status(400).json({
                             message: "Room not found",
-                            error: "Failed to find room by the inviteCode: "+inviteCode
+                            error: "Invitation could not be resolved"
                         });
                     }
                 } else {
+                    if (!(await AuthManager.canAccessScene(sceneId, user))) {
+                        res.status(403).json({ message: "You do not have access to this scene" });
+                        return;
+                    }
                     //default option - find or create room to join
                     MatchMaker.instance.createRoomIfNeeded(sceneId, roomCreateOptions).then(roomId => {
                         res.status(200).json({
@@ -119,8 +174,7 @@ export default class MatchMaker {
                         });
                     }).catch(err => {
                         res.status(500).json({
-                            message: "Failed to pick or create the room",
-                            error: JSON.stringify(err)
+                            message: "Failed to pick or create the room"
                         });
                     });
                 }
@@ -145,25 +199,25 @@ export default class MatchMaker {
      */
     private async getRoomByInviteCode(sceneId: string, inviteCode: string): Promise<RoomListingData | null> {
         try {
-            console.log(`Searching for room with invite code: ${inviteCode}`);
+            console.log("Searching for a private room by invite code");
 
             const rooms = await matchMaker.query({
                 name: sceneId
             });
 
-            console.log("getRoomByInviteCode: matchMaker.query for "+sceneId, rooms);
+            console.log(`Queried ${rooms.length} rooms for scene ${sceneId}`);
 
             for (const room of rooms) {
-                if (room.metadata && room.metadata.inviteCode === inviteCode && room.clients < room.maxClients) {
-                    console.log(`Found room ${room.roomId} with invite code ${inviteCode}`);
+                if (room.name === sceneId && room.metadata?.isPrivate === true && room.metadata.inviteCode === inviteCode && room.clients < room.maxClients) {
+                    console.log(`Found private room ${room.roomId}`);
                     return room;
                 }
             }
 
-            console.log(`No room found with invite code: ${inviteCode}`);
+            console.log("No matching private room found");
             return null;
         } catch (error) {
-            console.error(`Error finding room by invite code ${inviteCode}:`, error);
+            console.error("Error finding private room", { errorType: error instanceof Error ? error.name : 'UnknownError' });
             return null;
         }
     }
@@ -219,11 +273,11 @@ export default class MatchMaker {
             const rooms = await matchMaker.query({
                 name: sceneId
             });
-            console.log(`Found rooms as a result of query : ${sceneId} -> ${JSON.stringify(rooms)}`);
+            console.log(`Found ${rooms.length} rooms for scene ${sceneId}`);
             
             // For collaborative mode, only one room should exist
             if (roomCreateOptions.isCollaborative) {
-                const existingCollaborativeRoom = rooms.find(room => !room.metadata.isPrivate);
+                const existingCollaborativeRoom = rooms.find(room => !room.metadata?.isPrivate && room.metadata?.isCollaborative === true);
                 if (existingCollaborativeRoom) {
                     console.log(`Collaborative room already exists for ${sceneId}: ${existingCollaborativeRoom.roomId}`);
                     return existingCollaborativeRoom.roomId;
@@ -235,7 +289,7 @@ export default class MatchMaker {
             }
             
             // Non-collaborative mode: use existing logic
-            const availableRooms = rooms.filter(room => !room.metadata.isPrivate && room.clients < room.maxClients);
+            const availableRooms = rooms.filter(room => room.name === sceneId && !room.metadata?.isPrivate && room.clients < room.maxClients);
             //if not rooms are available, create the new one
             if (availableRooms.length <= 0) {
                 console.log(`No room found for ${sceneId}. Creating new room.`);
@@ -244,7 +298,7 @@ export default class MatchMaker {
             }
             return MatchMaker.pickBestRoom(availableRooms)?.roomId;
         } catch (err) {
-            console.error(`Failed to create room: ${JSON.stringify(err)}`);
+            console.error("Failed to create or select multiplayer room", { errorType: err instanceof Error ? err.name : 'UnknownError' });
             throw err;
         } finally {
             if (this.redisInstance) {

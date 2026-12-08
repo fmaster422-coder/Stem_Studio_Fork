@@ -10,7 +10,8 @@ import http from "http";
 import * as core from "express-serve-static-core";
 import { LocalDriver } from "@colyseus/core/build/matchmaker/driver/index.js";
 import { WebSocketTransport } from "@colyseus/ws-transport";
-import { RedisDriver } from "colyseus";
+import { RedisDriver } from "@colyseus/redis-driver";
+import { createWebSocketVerifyClient, parseAllowOriginlessClients, parseWebSocketAllowedOrigins } from "./security/WebSocketSecurity.js";
 
 export const IS_PRODUCTION = process.env.NODE_ENV === 'production';
 
@@ -34,12 +35,15 @@ export default class ServerConfig {
 
     public static getTransport(app: core.Express) {
         const webServer = http.createServer(app);
+        const allowedOrigins = parseWebSocketAllowedOrigins();
+        const allowOriginlessClients = parseAllowOriginlessClients();
 
         return new WebSocketTransport({
             server: webServer,
             pingInterval: 6000, // milliseconds
             pingMaxRetries: 4,
             maxPayload: 1024 * 1024 * 2, // 1MB Max Payload
+            verifyClient: createWebSocketVerifyClient({ allowedOrigins, allowOriginlessClients }),
         });
     }
 

@@ -78,14 +78,14 @@ export class PrivateRoomLifecycleManager {
             }
 
             if (!privateRoom) {
-                console.warn(`Private room not found for invite code ${inviteCode || room.state.privateRoomInfo?.inviteCode}`);
+                console.warn("Private room not found during player join");
                 return;
             }
 
             // Add player to active players
             const added = privateRoom.addActivePlayer(player.user.id, player.sessionId);
             if (!added) {
-                console.warn(`Could not add player ${player.user.id} to private room ${privateRoom.inviteCode}`);
+                console.warn("Could not add authenticated player to private room");
                 return;
             }
 
@@ -102,7 +102,7 @@ export class PrivateRoomLifecycleManager {
                 maxPlayers: privateRoom.maxPlayers
             });
 
-            console.log(`Player ${player.name} joined private room ${privateRoom.inviteCode}`);
+            console.log("Player joined private room");
 
             // Check if room became full
             if (privateRoom.isFull()) {
@@ -146,7 +146,7 @@ export class PrivateRoomLifecycleManager {
                 maxPlayers: privateRoom.maxPlayers
             });
 
-            console.log(`Player ${player.name} left private room ${privateRoom.inviteCode}`);
+            console.log("Player left private room");
 
             // Try to promote someone from waiting list
             if (!privateRoom.isFull() && privateRoom.waitingListCount > 0) {
@@ -187,7 +187,7 @@ export class PrivateRoomLifecycleManager {
                 });
             }
 
-            console.log(`Player ${displayName} added to waiting list for room ${privateRoom.inviteCode}`);
+            console.log("Player added to private room waiting list");
             return true;
 
         } catch (error) {
@@ -227,7 +227,7 @@ export class PrivateRoomLifecycleManager {
                 });
             }
 
-            console.log(`Player ${userId} removed from waiting list for room ${privateRoom.inviteCode}`);
+            console.log("Player removed from private room waiting list");
             return true;
 
         } catch (error) {
@@ -283,7 +283,7 @@ export class PrivateRoomLifecycleManager {
 
             this.pendingInvitations.set(nextPlayer.userId, timeout);
 
-            console.log(`Player ${nextPlayer.displayName} promoted from waiting list for room ${privateRoom.inviteCode}`);
+            console.log("Player promoted from private room waiting list");
 
         } catch (error) {
             console.error('Error promoting player from waiting list:', error);
@@ -330,7 +330,7 @@ export class PrivateRoomLifecycleManager {
                     }
                 }
 
-                console.log(`Invitation expired for user ${userId} in room ${privateRoom.inviteCode}`);
+                console.log("Private room promotion invitation expired");
             }
 
         } catch (error) {
@@ -364,7 +364,7 @@ export class PrivateRoomLifecycleManager {
             privateRoom.removeFromWaitingList(userId);
             await privateRoom.save();
 
-            console.log(`User ${userId} accepted promotion invitation for room ${privateRoom.inviteCode}`);
+            console.log("Private room promotion invitation accepted");
             return true;
 
         } catch (error) {
@@ -425,7 +425,7 @@ export class PrivateRoomLifecycleManager {
                 });
             }
 
-            console.log(`Room settings updated for ${privateRoom.inviteCode}`);
+            console.log("Private room settings updated");
             return privateRoom;
 
         } catch (error) {
@@ -452,7 +452,7 @@ export class PrivateRoomLifecycleManager {
             //     this.clearPendingInvitation(waitingPlayer.userId);
             // }
 
-            console.log(`Private room ${privateRoom.inviteCode} deactivated`);
+            console.log("Private room deactivated");
             return true;
 
         } catch (error) {
@@ -497,10 +497,7 @@ export class PrivateRoomLifecycleManager {
      * Find game room by invite code (this would need to be implemented based on your room tracking)
      */
     private findGameRoomByInviteCode(inviteCode: string): GameRoom | null {
-        // This is a placeholder - you'll need to implement room tracking
-        // based on your Colyseus setup
-        console.warn('findGameRoomByInviteCode not implemented - room state updates may not work');
-        return null;
+        return GameRoom.findByInviteCode(inviteCode);
     }
 
     /**

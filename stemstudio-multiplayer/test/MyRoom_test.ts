@@ -2,14 +2,20 @@ import assert from "assert";
 import { ColyseusTestServer, boot } from "@colyseus/testing";
 
 // import test configuration
-import testConfig from "./test.config";
+import testConfig, { installTestAuth, restoreTestAuth } from "./test.config";
 import { GameRoomState } from "../src/rooms/schema/GameRoomState";
 
 describe("testing your Colyseus app", () => {
   let colyseus: ColyseusTestServer;
 
-  before(async () => colyseus = await boot(testConfig));
-  after(async () => colyseus.shutdown());
+  before(async () => {
+    installTestAuth();
+    colyseus = await boot(testConfig);
+  });
+  after(async () => {
+    await colyseus.shutdown();
+    restoreTestAuth();
+  });
 
   beforeEach(async () => await colyseus.cleanup());
 

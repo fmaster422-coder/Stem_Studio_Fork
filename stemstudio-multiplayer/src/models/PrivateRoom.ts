@@ -105,7 +105,7 @@ const PrivateRoomSchema: Schema = new Schema<IPrivateRoom>({
         type: Number,
         required: true,
         min: 2,
-        max: 50
+        max: 5
     },
     isActive: { type: Boolean, default: true },
     settings: {

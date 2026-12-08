@@ -7,6 +7,9 @@ import { PrivateRoomLifecycleManager } from '../services/PrivateRoomLifecycleMan
 import { firebaseService } from '../firebase/firebase.service.js';
 import { matchMaker } from '@colyseus/core';
 import { Types } from 'mongoose';
+import AuthManager from '../auth/AuthManager.js';
+import { requireFirebaseAuth } from '../auth/requireFirebaseAuth.js';
+import { requireInviteLookupRateLimit } from '../utils/InviteLookupRateLimit.js';
 
 /**
  * Private Room REST API Controller
@@ -83,6 +86,7 @@ export class PrivateRoomController {
      */
     getRouter(): express.Router {
         const router = express.Router();
+        router.use(requireFirebaseAuth);
 
         // Create private room
         router.post('/', this.createPrivateRoom.bind(this));
@@ -91,7 +95,7 @@ export class PrivateRoomController {
         router.get('/my/rooms', this.getMyRooms.bind(this));
 
         // Get room info by invite code
-        router.get('/:inviteCode', this.getRoomInfo.bind(this));
+        router.get('/:inviteCode', requireInviteLookupRateLimit, this.getRoomInfo.bind(this));
 
         // Deactivate room (owner only)
         router.delete('/:inviteCode', this.deactivateRoom.bind(this));
@@ -120,7 +124,6 @@ export class PrivateRoomController {
      */
     private async createPrivateRoom(req: Request, res: Response, next: NextFunction): Promise<void> {
         try {
-            const token = req.headers.authorization?.replace('Bearer ', '');
             const createRequest = req.body as CreatePrivateRoomRequest;
 
             // Validate request
@@ -134,14 +137,13 @@ export class PrivateRoomController {
             }
 
             // Verify authentication
-            const decodedToken = await firebaseService.verifyIdToken(token);
+            const decodedToken = res.locals.firebaseUser;
             if (!decodedToken) {
                 res.status(401).json({ message: 'Invalid authentication token' });
                 return;
             }
 
             const userId = decodedToken.uid;
-            //const userEmail = decodedToken.email;
 
             // Check rate limiting
             const rateLimit = PrivateRoomValidator.checkRoomCreationRateLimit(userId);
@@ -161,10 +163,10 @@ export class PrivateRoomController {
                 return;
             }
 
-            // if (!PrivateRoomValidator.validateSceneAccess(scene.UserID, scene.Collaborators, userId, userEmail || '')) {
-            //     res.status(403).json({ message: 'You do not have access to this scene' });
-            //     return;
-            // }
+            if (!(await AuthManager.canAccessScene(createRequest.sceneId, decodedToken))) {
+                res.status(403).json({ message: 'You do not have access to this scene' });
+                return;
+            }
 
             // Generate unique invite code
             const inviteCode = await InviteCodeGenerator.generateUnique(async (code) => {
@@ -232,7 +234,7 @@ export class PrivateRoomController {
             res.status(201).json(response);
 
         } catch (error) {
-            console.error('Error creating private room:', error);
+            console.error('Error creating private room', { errorType: error instanceof Error ? error.name : 'UnknownError' });
             next(error);
         }
     }
@@ -260,6 +262,11 @@ export class PrivateRoomController {
                 return;
             }
 
+            if (!(await AuthManager.canJoinRoom(privateRoom.sceneId.toString(), res.locals.firebaseUser!, true, privateRoom.inviteCode))) {
+                res.status(403).json({ message: 'You do not have access to this room' });
+                return;
+            }
+
             const response = {
                 inviteCode: privateRoom.inviteCode,
                 sceneId: privateRoom.sceneId.toString(),
@@ -280,7 +287,7 @@ export class PrivateRoomController {
             res.json(response);
 
         } catch (error) {
-            console.error('Error getting room info:', error);
+            console.error('Error getting room info', { errorType: error instanceof Error ? error.name : 'UnknownError' });
             next(error);
         }
     }
@@ -372,7 +379,7 @@ export class PrivateRoomController {
                         };
                     }
                 } catch (error) {
-                    console.error('Error joining Colyseus room:', error);
+            console.error('Error joining Colyseus room', { errorType: error instanceof Error ? error.name : 'UnknownError' });
                     response = {
                         success: false,
                         status: 'error',
@@ -416,7 +423,7 @@ export class PrivateRoomController {
             res.json(response);
 
         } catch (error) {
-            console.error('Error joining room:', error);
+            console.error('Error joining room', { errorType: error instanceof Error ? error.name : 'UnknownError' });
             next(error);
         }
     }
@@ -470,7 +477,7 @@ export class PrivateRoomController {
             });
 
         } catch (error) {
-            console.error('Error leaving room:', error);
+            console.error('Error leaving room', { errorType: error instanceof Error ? error.name : 'UnknownError' });
             next(error);
         }
     }
@@ -550,7 +557,7 @@ export class PrivateRoomController {
                 });
 
             } catch (error) {
-                console.error('Error joining Colyseus room after promotion:', error);
+                console.error('Error joining Colyseus room after promotion', { errorType: error instanceof Error ? error.name : 'UnknownError' });
                 res.status(500).json({
                     success: false,
                     message: 'Failed to join room after accepting promotion'
@@ -558,7 +565,7 @@ export class PrivateRoomController {
             }
 
         } catch (error) {
-            console.error('Error accepting promotion:', error);
+            console.error('Error accepting promotion', { errorType: error instanceof Error ? error.name : 'UnknownError' });
             next(error);
         }
     }
@@ -614,7 +621,7 @@ export class PrivateRoomController {
             });
 
         } catch (error) {
-            console.error('Error updating room settings:', error);
+            console.error('Error updating room settings', { errorType: error instanceof Error ? error.name : 'UnknownError' });
             next(error);
         }
     }
@@ -624,11 +631,10 @@ export class PrivateRoomController {
      */
     private async deactivateRoom(req: Request, res: Response, next: NextFunction): Promise<void> {
         try {
-            const token = req.headers.authorization?.replace('Bearer ', '');
             const { inviteCode } = req.params;
 
             // Verify authentication
-            const decodedToken = await firebaseService.verifyIdToken(token);
+            const decodedToken = res.locals.firebaseUser;
             if (!decodedToken) {
                 res.status(401).json({ message: 'Invalid authentication token' });
                 return;
@@ -670,7 +676,7 @@ export class PrivateRoomController {
             });
 
         } catch (error) {
-            console.error('Error deactivating room:', error);
+            console.error('Error deactivating room', { errorType: error instanceof Error ? error.name : 'UnknownError' });
             next(error);
         }
     }
@@ -680,14 +686,7 @@ export class PrivateRoomController {
      */
     private async getMyRooms(req: Request, res: Response, next: NextFunction): Promise<void> {
         try {
-            const token = req.headers.authorization?.replace('Bearer ', '');
-            if (!token) {
-                res.status(401).json({ message: 'Authentication token required' });
-                return;
-            }
-
-            // Verify authentication
-            const decodedToken = await firebaseService.verifyIdToken(token);
+            const decodedToken = res.locals.firebaseUser;
             if (!decodedToken) {
                 res.status(401).json({ message: 'Invalid authentication token' });
                 return;
@@ -715,7 +714,7 @@ export class PrivateRoomController {
             res.json(response);
 
         } catch (error) {
-            console.error('Error getting user rooms:', error);
+            console.error('Error getting user rooms', { errorType: error instanceof Error ? error.name : 'UnknownError' });
             next(error);
         }
     }
