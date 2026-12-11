@@ -4,7 +4,7 @@ FROM node:22.16.0
 WORKDIR /app
 
 COPY package.json package-lock.json ./
-RUN pwd && ls -la /app && cat /app/package.json && npm ci
+RUN npm ci --ignore-scripts
 
 COPY tsconfig.json ./
 COPY src ./src
