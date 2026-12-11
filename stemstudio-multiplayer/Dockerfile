@@ -4,7 +4,11 @@ FROM node:22.16.0
 WORKDIR /app
 
 COPY package.json package-lock.json ./
+
 RUN npm ci --ignore-scripts
+
+# Restaurer les manifestes après l'installation
+COPY package.json package-lock.json ./
 
 COPY tsconfig.json ./
 COPY src ./src
