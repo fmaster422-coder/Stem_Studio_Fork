@@ -5,7 +5,7 @@ WORKDIR /app
 
 COPY package.json package-lock.json ./
 
-RUN npm ci --ignore-scripts --include=dev
+RUN npm ci --ignore-scripts --include=dev && npm ls typescript && ls -l node_modules/.bin/tsc
 
 # Restaurer les manifestes après l'installation
 COPY package.json package-lock.json ./
