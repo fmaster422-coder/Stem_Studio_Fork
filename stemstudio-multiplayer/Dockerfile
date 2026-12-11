@@ -11,7 +11,7 @@ COPY tsconfig.json ./
 COPY src ./src
 COPY test ./test
 
-RUN test -x node_modules/.bin/tsc && npm run build
+RUN node -e "const fs=require('node:fs'); for (const p of ['node_modules/typescript/package.json','node_modules/typescript/bin/tsc','node_modules/.bin/tsc']) console.log(p, fs.existsSync(p))" && npm config get bin-links && npm config get omit && npm run build
 
 ENV NODE_ENV=production
 
