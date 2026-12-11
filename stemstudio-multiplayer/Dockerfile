@@ -5,7 +5,7 @@ WORKDIR /app
 
 COPY package.json package-lock.json ./
 
-RUN npm ci --ignore-scripts
+RUN npm ci --ignore-scripts --include=dev
 
 # Restaurer les manifestes après l'installation
 COPY package.json package-lock.json ./
